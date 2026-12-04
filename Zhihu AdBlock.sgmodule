@@ -4,15 +4,8 @@
 #!category=AdBlock
 #!homepage=https://www.zhihu.com
 
-# Save zhihu_ads.js in Shadowrocket's Local Files / local script picker so script-path=zhihu_ads.js
-# runs 100% locally on your iPhone without fetching raw.githubusercontent.com over your proxy.
-
-[Host]
-# Once Zhihu's HTTPDNS is blocked below, force Shadowrocket to resolve all Zhihu domains via domestic AliDNS
-# instead of remote/DoH DNS, so TTL refreshes never return unreachable overseas or cross-carrier CDN IPs.
-zhihu.com = server:223.5.5.5
-*.zhihu.com = server:223.5.5.5
-*.zhimg.com = server:223.5.5.5
+# Install the updated zhihu_ads.js at the script-path below or set script-path to
+# zhihu_ads.js after saving the updated script in Shadowrocket's local script picker.
 
 [Rule]
 # Block QUIC (HTTP/3 over UDP) for zhihu.com so the app falls back to TCP/HTTPS for MITM.
@@ -68,8 +61,8 @@ DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 
 [Script]
 # Only intercept the specific feed, question-answer list, answer-detail, and next-render endpoints that can carry ad JSON.
-# Uses local script-path=zhihu_ads.js so domestic Zhihu traffic never blocks waiting on raw.githubusercontent.com over proxy.
-zhihu-ads = type=http-response,pattern=^https?:\/\/api\.zhihu\.com\/(topstory\/(recommend|hot-lists?)|moments(_v\d)?|feed-root|(api\/)?(v\d+\/)?questions\/\d+\/(answers|feeds)\b|answers\/v2\/\d+(?:[?#]|$)|next-(render|data|bff)|search_v3|v5\.1\/topics|prague\/),requires-body=1,max-size=-1,script-path=zhihu_ads.js
+# Avoiding broad /questions, /answers, and /comments sub-requests prevents overloading multiplexed HTTP/2 MITM streams.
+zhihu-ads = type=http-response,pattern=^https?:\/\/api\.zhihu\.com\/(topstory\/(recommend|hot-lists?)|moments(_v\d)?|feed-root|(api\/)?(v\d+\/)?questions\/\d+\/(answers|feeds)\b|answers\/v2\/\d+(?:[?#]|$)|next-(render|data|bff)|search_v3|v5\.1\/topics|prague\/),requires-body=1,max-size=-1,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js
 
 [MITM]
 hostname = %APPEND% api.zhihu.com
