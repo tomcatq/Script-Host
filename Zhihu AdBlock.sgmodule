@@ -1,5 +1,5 @@
-#!name=知乎去广告 Zhihu AdBlock (Question Navigation Fix)
-#!desc=Removes Zhihu splash, feed, hot-list and answer ads, including the card above comments. Requires HTTPS decryption (MITM) with a trusted CA certificate.
+#!name=知乎去广告 Zhihu AdBlock (Connectivity Fix 2026-12-09)
+#!desc=Zhihu ad filtering with HTTPDNS access and bounded JSON processing. Requires HTTPS decryption (MITM) with a trusted CA certificate.
 #!author=You
 #!category=AdBlock
 #!homepage=https://www.zhihu.com
@@ -8,18 +8,9 @@
 # zhihu_ads.js after saving the updated script in Shadowrocket's local script picker.
 
 [Rule]
-# Block QUIC (HTTP/3 over UDP) for zhihu.com so the app falls back to TCP/HTTPS for MITM.
-AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN-SUFFIX,zhihu.com)),REJECT-NO-DROP
-# Zhihu HTTPDNS (Baidu Cloud HTTPDNS).
-# Use REJECT-NO-DROP (fast-fail TCP RST / ICMP unreachable) so Zhihu immediately falls back to system DNS.
-DOMAIN,httpdns.baidubce.com,REJECT-NO-DROP
-IP-CIDR,182.61.194.7/32,REJECT-NO-DROP,no-resolve
-IP-CIDR,182.61.194.9/32,REJECT-NO-DROP,no-resolve
-IP-CIDR,106.13.244.173/32,REJECT-NO-DROP,no-resolve
-IP-CIDR6,240c:409f:1000::4:0:a5/128,REJECT-NO-DROP,no-resolve
-# Older HTTPDNS addresses:
-IP-CIDR,118.89.204.198/32,REJECT-NO-DROP,no-resolve
-IP-CIDR6,2402:4e00:1200:ed00:0:9089:6dac:96b6/128,REJECT-NO-DROP,no-resolve
+# Use TCP fallback only for the API hostname handled by MITM below.
+AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,api.zhihu.com)),REJECT-NO-DROP
+# HTTPDNS lookups use the active configuration's normal routing so Zhihu can refresh IPs.
 # Third-party ad SDKs and ad-tracking hosts
 # Tencent GDT (广点通 / 优量汇)
 DOMAIN-SUFFIX,gdt.qq.com,REJECT-NO-DROP
@@ -40,8 +31,6 @@ DOMAIN-SUFFIX,ad.xelements.cn,REJECT-NO-DROP
 DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 
 [URL Rewrite]
-# ---------- HTTPDNS over plain HTTP: reject immediately so Zhihu falls back to system DNS ----------
-^http:\/\/\d+\.\d+\.\d+\.\d+\/v2\/resolv\?host= - reject
 # ---------- Splash / launch ads ----------
 ^https?:\/\/api\.zhihu\.com\/commercial_api\/(launch_v2|real_time_launch_v2) - reject-dict
 ^https?:\/\/api\.zhihu\.com\/launch\? - reject-dict
@@ -60,9 +49,8 @@ DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 # ^https?:\/\/api\.zhihu\.com\/search\/preset_words - reject-dict
 
 [Script]
-# Only intercept the specific feed, question-answer list, answer-detail, and next-render endpoints that can carry ad JSON.
-# Avoiding broad /questions, /answers, and /comments sub-requests prevents overloading multiplexed HTTP/2 MITM streams.
-zhihu-ads = type=http-response,pattern=^https?:\/\/api\.zhihu\.com\/(topstory\/(recommend|hot-lists?)|moments(_v\d)?|feed-root|(api\/)?(v\d+\/)?questions\/\d+\/(answers|feeds)\b|answers\/v2\/\d+(?:[?#]|$)|next-(render|data|bff)|search_v3|v5\.1\/topics|prague\/),requires-body=1,max-size=-1,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js
+# Buffer at most 2 MiB and use WebView for JSON processing. The script also limits its work.
+zhihu-ads = type=http-response,pattern=^https?:\/\/api\.zhihu\.com\/((topstory\/(recommend|hot-lists?)|moments(_v\d+)?|feed-root|v5\.1\/topics|prague)(\/|\?|$)|((api\/)?(v\d+\/)?questions\/\d+\/(answers|feeds)|answers\/v2\/\d+|next-(render|data|bff)|search_v3)\/?(\?|$)),requires-body=1,max-size=2097152,timeout=5,engine=webview,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js?v=connectivity-20261209
 
 [MITM]
 hostname = %APPEND% api.zhihu.com
