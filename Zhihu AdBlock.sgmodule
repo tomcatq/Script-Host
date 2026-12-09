@@ -1,4 +1,4 @@
-#!name=知乎去广告 Zhihu AdBlock (Connectivity Fix 2026-12-09)
+#!name=知乎去广告 Zhihu AdBlock (Answer Lists 2026-12-10)
 #!desc=Zhihu ad filtering with HTTPDNS access and bounded JSON processing. Requires HTTPS decryption (MITM) with a trusted CA certificate.
 #!author=You
 #!category=AdBlock
@@ -8,8 +8,9 @@
 # zhihu_ads.js after saving the updated script in Shadowrocket's local script picker.
 
 [Rule]
-# Use TCP fallback only for the API hostname handled by MITM below.
+# Use TCP fallback for the native JSON API hostnames handled by MITM below.
 AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,api.zhihu.com)),REJECT-NO-DROP
+AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,page-info.zhihu.com)),REJECT-NO-DROP
 # HTTPDNS lookups use the active configuration's normal routing so Zhihu can refresh IPs.
 # Third-party ad SDKs and ad-tracking hosts
 # Tencent GDT (广点通 / 优量汇)
@@ -50,7 +51,7 @@ DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 
 [Script]
 # Buffer at most 2 MiB and use WebView for JSON processing. The script also limits its work.
-zhihu-ads = type=http-response,pattern=^https?:\/\/api\.zhihu\.com\/((topstory\/(recommend|hot-lists?)|moments(_v\d+)?|feed-root|v5\.1\/topics|prague)(\/|\?|$)|((api\/)?(v\d+\/)?questions\/\d+\/(answers|feeds)|answers\/v2\/\d+|next-(render|data|bff)|search_v3)\/?(\?|$)),requires-body=1,max-size=2097152,timeout=5,engine=webview,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js?v=connectivity-20261209
+zhihu-ads = type=http-response,pattern=^https?:\/\/(api\.zhihu\.com\/((topstory\/(recommend|hot-lists?)|moments(_v\d+)?|feed-root|v5\.1\/topics|prague)(\/|\?|$)|(next-(render|data|bff)|search_v3)\/?(\?|$))|(api|page-info)\.zhihu\.com\/answers\/v2\/\d+\/?(\?|$)|(api|www)\.zhihu\.com\/(api\/)?(v\d+\/)?questions\/\d+(\/(answers|feeds?))?\/?(\?|$)|www\.zhihu\.com\/api\/v\d+\/answers\/\d+\/recommendations\/?(\?|$)),requires-body=1,max-size=2097152,timeout=5,engine=webview,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js?v=answer-lists-20261210
 
 [MITM]
-hostname = %APPEND% api.zhihu.com
+hostname = %APPEND% api.zhihu.com, page-info.zhihu.com, www.zhihu.com
