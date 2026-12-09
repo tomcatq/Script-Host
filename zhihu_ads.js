@@ -6,6 +6,9 @@
  */
 
 const MAX_DEPTH = 15;
+// String length is measured in UTF-16 code units. The module separately caps response bytes.
+const MAX_BODY_LENGTH = 1024 * 1024;
+const MAX_NODES = 20000;
 
 const REQ_URL = typeof $request !== "undefined" && $request && $request.url ? $request.url : "";
 const IS_NEXT_ROUTE = /^https?:\/\/api\.zhihu\.com\/next-(?:render|data|bff)(?:[?#]|$)/i.test(REQ_URL);
@@ -139,18 +142,21 @@ function isNextAnswerAd(item) {
 }
 
 function clean(node, depth, edits) {
+  if (++edits.visited > MAX_NODES) throw new Error("Response exceeds traversal limit");
   if (depth > MAX_DEPTH || node === null || typeof node !== "object") return node;
 
   if (Array.isArray(node)) {
-    const out = [];
+    if (node.length > MAX_NODES - edits.visited) throw new Error("Array exceeds traversal limit");
+    let kept = 0;
     for (const el of node) {
       if (!IS_NAVIGATION && isAd(el)) {
         edits.changed = true;
         continue;
       }
-      out.push(clean(el, depth + 1, edits));
+      node[kept++] = clean(el, depth + 1, edits);
     }
-    return out;
+    node.length = kept;
+    return node;
   }
 
   for (const k of AD_STRIP_KEYS) {
@@ -186,7 +192,7 @@ function rewriteResponse(body) {
   const obj = JSON.parse(json);
   if (!obj || typeof obj !== "object") return;
 
-  const edits = { changed: false };
+  const edits = { changed: false, visited: 0 };
   if (IS_ANSWER_DETAIL_URL && Object.prototype.hasOwnProperty.call(obj, "third_business")) {
     delete obj.third_business;
     edits.changed = true;
@@ -196,6 +202,7 @@ function rewriteResponse(body) {
     // Keep the list in its original envelope, including pagination on either level.
     const container = Array.isArray(obj.data) ? obj : obj.data;
     if (container && Array.isArray(container.data)) {
+      if (container.data.length > MAX_NODES) throw new Error("Answer list exceeds traversal limit");
       // Question-list rows are used to navigate. Remove only explicitly typed ads there.
       const isAdRow = IS_NEXT_ROUTE ? isNextAnswerAd : hasStandaloneAdType;
       const filtered = container.data.filter((item) => !isAdRow(item));
@@ -217,14 +224,14 @@ function rewriteResponse(body) {
 }
 
 (function main() {
-  const body = $response && $response.body;
-  if (!body) return $done({});
+  const body = typeof $response !== "undefined" && $response && $response.body;
+  if (typeof body !== "string" || !body || body.length > MAX_BODY_LENGTH) return $done({});
+  let result = {};
   try {
     const out = rewriteResponse(body);
-    $done(out === undefined ? {} : { body: out });
+    if (out !== undefined) result = { body: out };
   } catch (e) {
-    // Not JSON, or parsing failed: pass the response through unchanged
-    console.log("[Zhihu AdBlock] response passed through after a parse or rewrite error");
-    $done({});
+    console.log("[Zhihu AdBlock] response passed through after a parsing or processing limit");
   }
+  $done(result);
 })();
