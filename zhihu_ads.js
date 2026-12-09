@@ -11,11 +11,12 @@ const MAX_BODY_LENGTH = 1024 * 1024;
 const MAX_NODES = 20000;
 
 const REQ_URL = typeof $request !== "undefined" && $request && $request.url ? $request.url : "";
-const IS_NEXT_ROUTE = /^https?:\/\/api\.zhihu\.com\/next-(?:render|data|bff)(?:[?#]|$)/i.test(REQ_URL);
-const IS_ANSWER_DETAIL_URL = /^https?:\/\/api\.zhihu\.com\/answers\/v2\/\d+(?:[?#]|$)/i.test(REQ_URL);
-const QUESTION_ROUTE = /^https?:\/\/(?:api|www)\.zhihu\.com\/(?:appview\/)?(?:api\/)?(?:v\d+\/)?questions\/\d+(?:\/(answers|feeds))?\/?(?:[?#]|$)/i.exec(REQ_URL);
+const IS_NEXT_ROUTE = /^https?:\/\/api\.zhihu\.com\/next-(?:render|data|bff)\/?(?:[?#]|$)/i.test(REQ_URL);
+const IS_ANSWER_DETAIL_URL = /^https?:\/\/(?:api|page-info)\.zhihu\.com\/answers\/v2\/\d+\/?(?:[?#]|$)/i.test(REQ_URL);
+const QUESTION_ROUTE = /^https?:\/\/(?:api|www)\.zhihu\.com\/(?:appview\/)?(?:api\/)?(?:v\d+\/)?questions\/\d+(?:\/(answers|feeds?))?\/?(?:[?#]|$)/i.exec(REQ_URL);
 const IS_QUESTION_ANSWERS = Boolean(QUESTION_ROUTE && QUESTION_ROUTE[1]);
-const IS_NAVIGATION = IS_NEXT_ROUTE || IS_ANSWER_DETAIL_URL || Boolean(QUESTION_ROUTE);
+const IS_ANSWER_RECOMMENDATIONS = /^https?:\/\/www\.zhihu\.com\/api\/v\d+\/answers\/\d+\/recommendations\/?(?:[?#]|$)/i.test(REQ_URL);
+const IS_NAVIGATION = IS_NEXT_ROUTE || IS_ANSWER_DETAIL_URL || Boolean(QUESTION_ROUTE) || IS_ANSWER_RECOMMENDATIONS;
 
 // Endpoints that return lists of answers, questions, or comments.
 // On these endpoints we must NOT drop answer/comment elements from arrays just because they
@@ -61,7 +62,10 @@ function typeLooksLikeAd(v) {
 }
 
 function hasStandaloneAdType(item) {
-  return Boolean(item && typeof item.type === "string" && /^(ad|ads|advert|advertisement|feed_advert|market_card)$/i.test(item.type));
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  return [item.type, item.card_type, item.object_type, item.biz_type, item.resource_type].some(
+    (type) => typeof type === "string" && /(^|[_-])(ad|ads|advert|adverts|advertisement)([_-]|$)|^(market_card|slot_(video_)?event_card)$/i.test(type)
+  );
 }
 
 function isNormalContentItem(item) {
@@ -123,20 +127,21 @@ function isAd(item) {
   return false;
 }
 
-function isNextAnswerAd(item) {
+function isAnswerListAd(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  if (hasStandaloneAdType(item)) return true;
+  const content = [item, item.target, item.data, item.origin_data];
+  if (content.some(hasStandaloneAdType)) return true;
+  if (item.is_ad === true || item.isAd === true) return true;
 
   const types = item.biz_type_list;
   if (Array.isArray(types) && types.includes("answer")) return false;
   // Answer references and guides can carry promotion metadata alongside navigation data.
   if (item.answer_id || item.next_answer_id || item.answer || item.next_guide) return false;
-  const content = [item, item.target, item.data, item.origin_data];
   if (content.some((entry) => entry && isNormalContentItem(entry))) return false;
 
   const origin = item.origin_data;
   if (origin && (typeLooksLikeAd(origin.type) || typeLooksLikeAd(origin.resource_type))) return true;
-  if (isAd(item) || item.is_ad === true || item.isAd === true || item.is_promotion === true) return true;
+  if (isAd(item) || item.is_promotion === true) return true;
   if (Array.isArray(types) && types.some(typeLooksLikeAd)) return true;
   return nonEmpty(item.adjson) || nonEmpty(item.ad_info && item.ad_info.data);
 }
@@ -198,14 +203,12 @@ function rewriteResponse(body) {
     edits.changed = true;
     console.log("[Zhihu AdBlock] answer detail: removed third_business");
   }
-  if (IS_NEXT_ROUTE || IS_QUESTION_ANSWERS) {
+  if (IS_NEXT_ROUTE || IS_QUESTION_ANSWERS || IS_ANSWER_RECOMMENDATIONS) {
     // Keep the list in its original envelope, including pagination on either level.
     const container = Array.isArray(obj.data) ? obj : obj.data;
     if (container && Array.isArray(container.data)) {
       if (container.data.length > MAX_NODES) throw new Error("Answer list exceeds traversal limit");
-      // Question-list rows are used to navigate. Remove only explicitly typed ads there.
-      const isAdRow = IS_NEXT_ROUTE ? isNextAnswerAd : hasStandaloneAdType;
-      const filtered = container.data.filter((item) => !isAdRow(item));
+      const filtered = container.data.filter((item) => !isAnswerListAd(item));
       const removed = container.data.length - filtered.length;
       const hasMore = [container.paging, obj.paging].some((paging) => paging && (paging.next || paging.is_end === false));
       // An empty page can end scrolling even when the server supplied a continuation.
@@ -213,6 +216,8 @@ function rewriteResponse(body) {
         container.data = filtered;
         edits.changed = true;
         console.log("[Zhihu AdBlock] answer list: removed " + removed + " ad rows");
+      } else {
+        console.log("[Zhihu AdBlock] answer list: " + container.data.length + " rows, " + removed + " ad rows, " + (hasMore ? "more pages" : "last page"));
       }
     }
   }
@@ -225,7 +230,11 @@ function rewriteResponse(body) {
 
 (function main() {
   const body = typeof $response !== "undefined" && $response && $response.body;
-  if (typeof body !== "string" || !body || body.length > MAX_BODY_LENGTH) return $done({});
+  if (typeof body !== "string" || !body) return $done({});
+  if (body.length > MAX_BODY_LENGTH) {
+    console.log("[Zhihu AdBlock] response exceeds size limit");
+    return $done({});
+  }
   let result = {};
   try {
     const out = rewriteResponse(body);
