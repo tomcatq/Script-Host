@@ -1,186 +1,190 @@
 /*
- * Zhihu ad cleaner for Shadowrocket (http-response script)
- *
- * Question and answer navigation uses the original IDs and pagination data.
- * Strip embedded ad fields and remove standalone cards from the supported lists.
+ * Zhihu AdBlock, Shadowrocket response script (2026-12-13).
+ * Filter rows only in content lists. Answer navigation and comment metadata can
+ * look like ads, so don't treat their nested arrays as more lists of cards.
  */
-
 const MAX_DEPTH = 15;
-// String length is measured in UTF-16 code units. The module separately caps response bytes.
 const MAX_BODY_LENGTH = 1024 * 1024;
 const MAX_NODES = 20000;
 
-const REQ_URL = typeof $request !== "undefined" && $request && $request.url ? $request.url : "";
-const IS_NEXT_ROUTE = /^https?:\/\/api\.zhihu\.com\/next-(?:render|data|bff)\/?(?:[?#]|$)/i.test(REQ_URL);
-const IS_ANSWER_DETAIL_URL = /^https?:\/\/(?:api|page-info)\.zhihu\.com\/answers\/v2\/\d+\/?(?:[?#]|$)/i.test(REQ_URL);
-const QUESTION_ROUTE = /^https?:\/\/(?:api|www)\.zhihu\.com\/(?:appview\/)?(?:api\/)?(?:v\d+\/)?questions\/\d+(?:\/(answers|feeds?))?\/?(?:[?#]|$)/i.exec(REQ_URL);
-const IS_QUESTION_ANSWERS = Boolean(QUESTION_ROUTE && QUESTION_ROUTE[1]);
-const IS_ANSWER_RECOMMENDATIONS = /^https?:\/\/www\.zhihu\.com\/api\/v\d+\/answers\/\d+\/recommendations\/?(?:[?#]|$)/i.test(REQ_URL);
-const IS_NAVIGATION = IS_NEXT_ROUTE || IS_ANSWER_DETAIL_URL || Boolean(QUESTION_ROUTE) || IS_ANSWER_RECOMMENDATIONS;
+const path = (typeof $request !== "undefined" && $request && $request.url || "").split(/[?#]/, 1)[0];
+const stream = /\/(simple-next-render|next-render|next-data|next-bff)\/?$/i.exec(path);
+const comment = /\/comment_v\d+\/answers\/\d+\/(list-headers|root_comments?|abstract_comment)\/?$/i.exec(path);
+const route = stream ? stream[1] : comment ? comment[1] :
+  /\/questions\/\d+(?:\/(?:feeds?|answers))?\/?$/.test(path) ? "questions" :
+  /\/answers\/v\d+\/\d+\/?$/.test(path) ? "detail" :
+  /\/answers\/\d+\/recommendations\/?$/.test(path) ? "recommendations" : "feed";
+const isAnswerList = !!stream || route === "questions" || route === "recommendations";
+const isFeed = route === "feed";
 
-// Endpoints that return lists of answers, questions, or comments.
-// On these endpoints we must NOT drop answer/comment elements from arrays just because they
-// carry an embedded adjson / ad_info for the ad under the answer; we only strip the ad fields.
-const IS_ANSWER_LIST_URL = /\/(next-(render|data|bff)|(appview\/)?(api\/)?(v\d\/)?(questions|answers|comment_v5|comments)\b)/i.test(
-  REQ_URL
-);
+// Don't skip a response just because an ad is marked by a badge, an "extra"
+// flag, or the escaped JSON in "brief" instead of a conventional ad_info.
+const MAY_HAVE_AD = /(?:["_-](?:ad|is_?ad|is_promotion|promotion|commercial_info|mobile_banner|featured_comment_ad|comment_ad|third_business|continuous_consumption_module|market_card|slot_(?:video_)?event_card|biz_type_list|is_force_insert|SvipActivity|metrics_area|panel_text|brief))/i;
+const AD_FIELDS = new Set([
+  "ad", "ad_info", "adjson", "ad_list", "ad_plugin_infos", "promotion_extra",
+  "promotion_info", "ad_extra", "commercial_info", "mobile_banner", "ad_track_url",
+  "featured_comment_ad", "comment_ad"
+]);
+const AD_TYPE = /(^|[_-])(ads?|adverts?|advertisement)([_-]|$)|^(market_card|slot_(video_)?event_card)$/i;
+const PROMO_TYPE = /(^|[_-])promotion([_-]|$)/i;
+const CONTENT_TYPE = /^(answer|next_answer|question|article|zvideo|pin|comment|content|people)$/i;
+const SPONSOR_LABEL = /(?:^|[·•|])\s*(?:广告|合作推广|商业推广|赞助推广|Sponsored|Ad)\s*(?:$|[·•|])/i;
 
-// Values of type, card_type, style, etc. that explicitly mark a standalone ad card
-const AD_TYPE_RE =
-  /(^|[_\-])(ad|ads|advert|adverts|advertisement|promotion)([_\-]|$)|feed_advert|market_card|slot_(video_)?event_card|featured_comment_ad/i;
-
-// Fast pre-check on the raw response string so clean responses skip regex tokenization and JSON.parse altogether
-const FAST_MAY_HAVE_AD_RE =
-  /"(ad_info|adjson|ad_list|promotion_extra|ad_extra|commercial_info|mobile_banner|ad_track_url|featured_comment_ad|comment_ad|third_business|is_ad|isAd|is_promotion|biz_type_list)"|"(type|card_type|style|object_type|biz_type|resource_type|source)"\s*:\s*"[^"]*(ad|advert|promotion|market_card|event_card)/i;
-
-// Fields that appear on promoted feed cards (and sometimes as embedded ad data on answer objects)
-const AD_MARKER_KEYS = ["adjson", "promotion_extra", "ad_extra"];
-
-// Ad-only fields to delete from any object we keep (such as answer-bottom ads or comment-page ad slots)
-const AD_STRIP_KEYS = [
-  "ad_info",
-  "adjson",
-  "ad_list",
-  "promotion_extra",
-  "ad_extra",
-  "commercial_info",
-  "mobile_banner",
-  "ad_track_url",
-  "featured_comment_ad",
-  "comment_ad",
-];
+function isObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
 
 function nonEmpty(v) {
-  if (v === null || v === undefined || v === false || v === "") return false;
   if (Array.isArray(v)) return v.length > 0;
-  if (typeof v === "object") return Object.keys(v).length > 0;
-  return true;
+  if (isObject(v)) return Object.keys(v).length > 0;
+  return !!v;
 }
 
-function typeLooksLikeAd(v) {
-  return typeof v === "string" && AD_TYPE_RE.test(v);
+function isAdType(v) {
+  return typeof v === "string" && AD_TYPE.test(v);
 }
 
-function hasStandaloneAdType(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  return [item.type, item.card_type, item.object_type, item.biz_type, item.resource_type].some(
-    (type) => typeof type === "string" && /(^|[_-])(ad|ads|advert|adverts|advertisement)([_-]|$)|^(market_card|slot_(video_)?event_card)$/i.test(type)
-  );
+function isPromoType(v) {
+  return typeof v === "string" && PROMO_TYPE.test(v);
 }
 
-function isNormalContentItem(item) {
-  const t = item.type || item.card_type || item.object_type || item.biz_type;
-  if (
-    typeof t === "string" &&
-    /^(answer|question|article|zvideo|pin|comment|next_answer|content|people)$/i.test(t)
-  ) {
-    return true;
-  }
-  const targetType = item.target && typeof item.target === "object" ? item.target.type : null;
-  if (
-    typeof targetType === "string" &&
-    /^(answer|question|article|zvideo|pin|comment)$/i.test(targetType)
-  ) {
-    return true;
-  }
-  return false;
+function isSponsoredLabel(text) {
+  return typeof text === "string" && SPONSOR_LABEL.test(text);
 }
 
-function isAd(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-
-  // 1) Type-like fields that explicitly identify a standalone ad card
-  if (
-    typeLooksLikeAd(item.type) ||
-    typeLooksLikeAd(item.card_type) ||
-    typeLooksLikeAd(item.style) ||
-    typeLooksLikeAd(item.object_type) ||
-    typeLooksLikeAd(item.biz_type)
-  ) {
-    return true;
-  }
-  if (item.extra && typeof item.extra === "object" && typeLooksLikeAd(item.extra.type)) {
-    return true;
-  }
-  if (item.target && typeof item.target === "object" && typeLooksLikeAd(item.target.type)) {
-    return true;
-  }
-
-  // 2) The "brief" field is a JSON string, for example {"source":"ad","type":"..."}
-  if (typeof item.brief === "string" && /"(type|source)"\s*:\s*"(ad|advert|feed_advert)"/i.test(item.brief)) {
-    return true;
-  }
-
-  // 3) On answer-list / next-render endpoints, or when the element is an answer/article/comment,
-  // never drop the whole element because of adjson/ad_info; let clean() strip those fields instead.
-  if (IS_ANSWER_LIST_URL || isNormalContentItem(item)) {
-    return false;
-  }
-
-  // 4) On feed endpoints (like topstory/recommend), drop feed cards that carry ad markers
-  for (const k of AD_MARKER_KEYS) {
-    if (nonEmpty(item[k])) return true;
-  }
-  if (nonEmpty(item.ad_info) && typeof item.ad_info === "object") return true;
-  if (item.is_ad === true || item.isAd === true || item.is_promotion === true) return true;
-
-  return false;
+// Only inspect the UI's disclosure fields, never answer text, titles or comments.
+function hasSponsorBadge(part) {
+  if (isSponsoredLabel(part.metrics_area?.text)) return true;
+  const elements = part.footline?.elements;
+  return Array.isArray(elements) && elements.some(el => isSponsoredLabel(el?.text?.panel_text));
 }
 
-function isAnswerListAd(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  const content = [item, item.target, item.data, item.origin_data];
-  if (content.some(hasStandaloneAdType)) return true;
-  if (item.is_ad === true || item.isAd === true) return true;
+// Look through presentation wrappers but never follow an answer into its
+// author, related answers, third_business, tracking metadata, or an ad slot.
+function isAdRow(row, mode) {
+  if (!isObject(row)) return false;
+  const parts = [row, row.target, row.data, row.origin_data, row.common_card,
+    row.data?.target, row.origin_data?.target, row.data?.common_card,
+    row.target?.common_card, row.origin_data?.common_card, row.common_card?.feed_content];
+  let content = false;
+  let reference = false;
+  let promoted = false;
+  let embedded = false;
+  for (const part of parts) {
+    if (!isObject(part)) continue;
+    const types = [part.type, part.card_type, part.object_type, part.biz_type,
+      part.resource_type, part.business_type, part.style];
+    const extra = part.extra;
+    if (types.some(isAdType) || isAdType(extra?.type) || part.is_ad === true ||
+        part.isAd === true || extra?.type === "SvipActivity" || hasSponsorBadge(part)) return true;
+    if (typeof part.brief === "string" &&
+        /"(?:type|source)"\s*:\s*"(?:ad|advert|feed_advert)"/i.test(part.brief)) return true;
 
-  const types = item.biz_type_list;
-  if (Array.isArray(types) && types.includes("answer")) return false;
-  // Answer references and guides can carry promotion metadata alongside navigation data.
-  if (item.answer_id || item.next_answer_id || item.answer || item.next_guide) return false;
-  if (content.some((entry) => entry && isNormalContentItem(entry))) return false;
-
-  const origin = item.origin_data;
-  if (origin && (typeLooksLikeAd(origin.type) || typeLooksLikeAd(origin.resource_type))) return true;
-  if (isAd(item) || item.is_promotion === true) return true;
-  if (Array.isArray(types) && types.some(typeLooksLikeAd)) return true;
-  return nonEmpty(item.adjson) || nonEmpty(item.ad_info && item.ad_info.data);
+    const biz = Array.isArray(part.biz_type_list) ? part.biz_type_list : [];
+    if (part.answer_id || part.next_answer_id || part.answer || part.next_guide ||
+        biz.includes("answer") || part.type === "next_answer" ||
+        (part.id && (part.content || part.structured_content))) reference = true;
+    if (types.some(t => typeof t === "string" && CONTENT_TYPE.test(t))) content = true;
+    if (nonEmpty(extra?.promotion) || extra?.business_ext_map?.is_force_insert === true) promoted = true;
+    if (types.some(isPromoType) || isPromoType(extra?.type) || part.is_promotion === true ||
+        biz.some(isAdType) || biz.some(isPromoType) || nonEmpty(part.ad) || nonEmpty(part.adjson) ||
+        nonEmpty(part.ad_info) || nonEmpty(part.promotion_extra) || nonEmpty(part.ad_extra)) embedded = true;
+  }
+  // A cursor or real answer can carry ad metadata for a slot below it.
+  // Preserve that row and strip only the slot when walking the response.
+  if ((reference && mode === "answers") || (content && mode === "comments")) return false;
+  if (promoted) return true;
+  if (content) return false;
+  // A standalone card can wrap the entire ad. On an answer the same card
+  // is only one field, removed separately by clean(). Limit this to one level.
+  if (mode !== "card") {
+    for (const part of parts) {
+      if (isObject(part?.card) && isAdRow(part.card, "card")) return true;
+    }
+  }
+  return embedded;
 }
 
-function clean(node, depth, edits) {
-  if (++edits.visited > MAX_NODES) throw new Error("Response exceeds traversal limit");
-  if (depth > MAX_DEPTH || node === null || typeof node !== "object") return node;
+function hasNextPage(obj) {
+  return !!(obj.paging && (obj.paging.next || obj.paging.is_end === false));
+}
 
+function filterRows(rows, mode, hasMore, edits) {
+  if (rows.length > MAX_NODES - edits.visited) throw new Error("list limit");
+  let kept = 0;
+  for (const row of rows) {
+    // A structured answer can include ordinary links, citations and images.
+    if (mode === "segments" && row?.type !== "card" && !isAdType(row?.type)) {
+      rows[kept++] = row;
+    } else if (!isAdRow(row, mode)) {
+      rows[kept++] = row;
+    }
+  }
+  if (mode === "answers" || mode === "comments") edits.rows += rows.length;
+  if (kept === rows.length) return;
+  // No entries were overwritten if kept is zero. Avoid sending an empty page
+  // that would strand the iOS reader even though the server supplied a cursor.
+  if (kept === 0 && hasMore && (mode === "answers" || mode === "comments")) {
+    edits.held += rows.length;
+    return;
+  }
+  edits.removed += rows.length - kept;
+  rows.length = kept;
+}
+
+function clean(node, depth, edits, envelope, more) {
+  if (++edits.visited > MAX_NODES) throw new Error("node limit");
+  if (depth > MAX_DEPTH || !node || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    if (node.length > MAX_NODES - edits.visited) throw new Error("Array exceeds traversal limit");
-    let kept = 0;
-    for (const el of node) {
-      if (!IS_NAVIGATION && isAd(el)) {
-        edits.changed = true;
-        continue;
+    if (envelope && (isAnswerList || isFeed || comment)) {
+      filterRows(node, isFeed ? "feed" : comment ? "comments" : "answers", more, edits);
+    }
+    for (const child of node) clean(child, depth + 1, edits, false, false);
+    return;
+  }
+  const hasMore = envelope && (more || hasNextPage(node));
+  for (const key of Object.keys(node)) {
+    if (key === "paging" || key === "cursor") continue;
+    const child = node[key];
+    if (AD_FIELDS.has(key) ||
+        (key === "third_business" && (isAnswerList || route === "detail" || node.type === "answer")) ||
+        (key === "card" && isObject(child) && isAdRow(child, "card")) ||
+        (key === "continuous_consumption_module" && route === "list-headers")) {
+      delete node[key];
+      edits.fields++;
+      continue;
+    }
+    if (!child || typeof child !== "object") continue;
+    if (key === "extra" && isObject(child) && "promotion" in child) {
+      delete child.promotion;
+      edits.fields++;
+    }
+    // Only the response envelope and its data wrappers contain primary rows.
+    // Keep paging and navigation internals out of the row classifier.
+    const list = envelope && /^(data|items|answers|feeds)$/.test(key);
+    if (Array.isArray(child) && !list) {
+      if (/^(cards|card_list|content_card_list|interaction_bar_plugins)$/.test(key)) {
+        filterRows(child, "cards", false, edits);
+      } else if (key === "segments" && (route === "detail" || isAnswerList)) {
+        filterRows(child, "segments", false, edits);
+      } else if (isFeed && key === "children") {
+        filterRows(child, "feed", false, edits);
       }
-      node[kept++] = clean(el, depth + 1, edits);
     }
-    node.length = kept;
-    return node;
+    clean(child, depth + 1, edits, list, hasMore);
   }
-
-  for (const k of AD_STRIP_KEYS) {
-    if (k in node) {
-      delete node[k];
-      edits.changed = true;
-    }
-  }
-  for (const k of Object.keys(node)) {
-    const v = node[k];
-    if (v && typeof v === "object") node[k] = clean(v, depth + 1, edits);
-  }
-  return node;
 }
 
-function rewriteResponse(body) {
+function rewriteResponse(body, edits) {
   const firstChar = body.trimStart()[0];
-  if (firstChar !== "{" && firstChar !== "[") return;
-  if (!FAST_MAY_HAVE_AD_RE.test(body)) return;
+  if (firstChar !== "{" && firstChar !== "[") {
+    edits.status = "non-json";
+    return;
+  }
+  if (!MAY_HAVE_AD.test(body)) {
+    edits.status = "no-markers";
+    return;
+  }
 
   // Keep long numeric IDs (16+ digits) exact when rewriting JSON in Shadowrocket's JavaScript engine.
   // Only scan if a 16+ digit JSON value is actually present, and anchor on JSON value delimiters
@@ -197,32 +201,8 @@ function rewriteResponse(body) {
   const obj = JSON.parse(json);
   if (!obj || typeof obj !== "object") return;
 
-  const edits = { changed: false, visited: 0 };
-  if (IS_ANSWER_DETAIL_URL && Object.prototype.hasOwnProperty.call(obj, "third_business")) {
-    delete obj.third_business;
-    edits.changed = true;
-    console.log("[Zhihu AdBlock] answer detail: removed third_business");
-  }
-  if (IS_NEXT_ROUTE || IS_QUESTION_ANSWERS || IS_ANSWER_RECOMMENDATIONS) {
-    // Keep the list in its original envelope, including pagination on either level.
-    const container = Array.isArray(obj.data) ? obj : obj.data;
-    if (container && Array.isArray(container.data)) {
-      if (container.data.length > MAX_NODES) throw new Error("Answer list exceeds traversal limit");
-      const filtered = container.data.filter((item) => !isAnswerListAd(item));
-      const removed = container.data.length - filtered.length;
-      const hasMore = [container.paging, obj.paging].some((paging) => paging && (paging.next || paging.is_end === false));
-      // An empty page can end scrolling even when the server supplied a continuation.
-      if (removed && (filtered.length || !hasMore)) {
-        container.data = filtered;
-        edits.changed = true;
-        console.log("[Zhihu AdBlock] answer list: removed " + removed + " ad rows");
-      } else {
-        console.log("[Zhihu AdBlock] answer list: " + container.data.length + " rows, " + removed + " ad rows, " + (hasMore ? "more pages" : "last page"));
-      }
-    }
-  }
-  clean(obj, 0, edits);
-  if (!edits.changed) return;
+  clean(obj, 0, edits, true, false);
+  if (!edits.fields && !edits.removed) return;
   if (!longIntegers.length) return JSON.stringify(obj);
   const placeholder = new RegExp('"' + prefix + '(\\d+)"', "g");
   return JSON.stringify(obj).replace(placeholder, (_, index) => longIntegers[index]);
@@ -230,17 +210,29 @@ function rewriteResponse(body) {
 
 (function main() {
   const body = typeof $response !== "undefined" && $response && $response.body;
-  if (typeof body !== "string" || !body) return $done({});
-  if (body.length > MAX_BODY_LENGTH) {
-    console.log("[Zhihu AdBlock] response exceeds size limit");
-    return $done({});
-  }
+  const edits = { visited: 0, fields: 0, rows: 0, removed: 0, held: 0, status: "checked" };
   let result = {};
   try {
-    const out = rewriteResponse(body);
-    if (out !== undefined) result = { body: out };
+    if (typeof body !== "string" || !body) {
+      edits.status = "no-body";
+    } else if (body.length > MAX_BODY_LENGTH) {
+      edits.status = "size-limit";
+    } else {
+      const out = rewriteResponse(body, edits);
+      if (out !== undefined) {
+        result = { body: out };
+        edits.status = "filtered";
+      }
+    }
   } catch (e) {
-    console.log("[Zhihu AdBlock] response passed through after a parsing or processing limit");
+    edits.status = e instanceof SyntaxError ? "parse-error" : "processing-limit";
+  }
+  // Local diagnostics only. No URLs, identifiers, text or request headers.
+  if (!isFeed && typeof console !== "undefined") {
+    const counts = edits.status === "filtered" || edits.status === "checked" ?
+      " rows=" + edits.rows + " removed=" + edits.removed + " fields=" + edits.fields +
+      (edits.held ? " kept-for-paging=" + edits.held : "") : "";
+    console.log("[Zhihu 1213] " + route + " " + edits.status + counts);
   }
   $done(result);
 })();
