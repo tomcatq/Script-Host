@@ -1,5 +1,5 @@
-#!name=知乎去广告 Zhihu AdBlock (Answer Lists 2026-12-10)
-#!desc=Zhihu ad filtering with HTTPDNS access and bounded JSON processing. Requires HTTPS decryption (MITM) with a trusted CA certificate.
+#!name=知乎去广告 Zhihu AdBlock (Answers & Comments 2026-12-13)
+#!desc=Filters answer streams, sponsored cards and comment headers. Requires HTTPS decryption (MITM) with a trusted CA certificate.
 #!author=You
 #!category=AdBlock
 #!homepage=https://www.zhihu.com
@@ -8,9 +8,10 @@
 # zhihu_ads.js after saving the updated script in Shadowrocket's local script picker.
 
 [Rule]
-# Use TCP fallback for the native JSON API hostnames handled by MITM below.
+# Use TCP fallback on the three hosts with HTTPS response filters.
 AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,api.zhihu.com)),REJECT-NO-DROP
 AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,page-info.zhihu.com)),REJECT-NO-DROP
+AND,((DST-PORT,443),(PROTOCOL,UDP),(DOMAIN,www.zhihu.com)),REJECT-NO-DROP
 # HTTPDNS lookups use the active configuration's normal routing so Zhihu can refresh IPs.
 # Third-party ad SDKs and ad-tracking hosts
 # Tencent GDT (广点通 / 优量汇)
@@ -39,9 +40,10 @@ DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 ^https?:\/\/api\.zhihu\.com\/commercial_api\/(app_float_layer|banners_v3) - reject-dict
 ^https?:\/\/api\.zhihu\.com\/market\/popovers - reject-dict
 ^https?:\/\/api\.zhihu\.com\/ad-style-service\/ - reject-dict
-^https?:\/\/api\.zhihu\.com\/brand\/question\/\d+\/card - reject-dict
+^https?:\/\/(api|www)\.zhihu\.com\/(?:api\/)?(?:v\d+\/)?brand\/question\/\d+\/card\/?(?:[?#]|$) - reject-dict
 # ---------- Recommendation/ad cards under answers and above comments ----------
-^https?:\/\/api\.zhihu\.com\/commercial_api\/answer\/\d+\/bottom-v2(?:[?#]|$) - reject-dict
+^https?:\/\/api\.zhihu\.com\/commercial_api\/(?:answers?|questions?)(?:\/|[?#]|$) - reject-dict
+^https?:\/\/api\.zhihu\.com\/guide_center\/strategy\/?\?(?:[^&]*&)*scenes=(?:answer_detail_page|comment_list_page)(?:&|$) - reject-dict
 ^https?:\/\/api\.zhihu\.com\/(api\/)?v\d\/answers\/\d+\/recommendations - reject-dict
 ^https?:\/\/api\.zhihu\.com\/.*\/comments\/featured-comment-ad - reject-dict
 # ---------- Ad tracking ----------
@@ -50,8 +52,8 @@ DOMAIN-SUFFIX,miaozhen.com,REJECT-NO-DROP
 # ^https?:\/\/api\.zhihu\.com\/search\/preset_words - reject-dict
 
 [Script]
-# Buffer at most 2 MiB and use WebView for JSON processing. The script also limits its work.
-zhihu-ads = type=http-response,pattern=^https?:\/\/(api\.zhihu\.com\/((topstory\/(recommend|hot-lists?)|moments(_v\d+)?|feed-root|v5\.1\/topics|prague)(\/|\?|$)|(next-(render|data|bff)|search_v3)\/?(\?|$))|(api|page-info)\.zhihu\.com\/answers\/v2\/\d+\/?(\?|$)|(api|www)\.zhihu\.com\/(api\/)?(v\d+\/)?questions\/\d+(\/(answers|feeds?))?\/?(\?|$)|www\.zhihu\.com\/api\/v\d+\/answers\/\d+\/recommendations\/?(\?|$)),requires-body=1,max-size=2097152,timeout=5,engine=webview,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js?v=answer-lists-20261210
+# Keep navigation, comment pages and their cursors intact. Buffer at most 2 MiB.
+zhihu-ads = type=http-response,pattern=^https?:\/\/(api\.zhihu\.com\/((topstory\/(recommend|hot-lists?)|moments(_v\d+)?|feed-root|v5\.1\/topics|prague)(\/|\?|$)|(simple-next-render|next-(render|data|bff)|search_v3)\/?(\?|$))|(api|page-info)\.zhihu\.com\/answers\/v\d+\/\d+\/?(\?|$)|(api|www)\.zhihu\.com\/(api\/)?(v\d+\/)?(questions\/\d+(\/(answers|feeds?))?|comment_v\d+\/answers\/\d+\/(list-headers|root_comments?|abstract_comment))\/?(\?|$)|www\.zhihu\.com\/api\/v\d+\/answers\/\d+\/recommendations\/?(\?|$)),requires-body=1,max-size=2097152,timeout=5,engine=webview,script-path=https://raw.githubusercontent.com/tomcatq/Script-Host/main/zhihu_ads.js?v=answers-20261213
 
 [MITM]
 hostname = %APPEND% api.zhihu.com, page-info.zhihu.com, www.zhihu.com
